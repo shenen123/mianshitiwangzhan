@@ -1,0 +1,183 @@
+package com.liubinrui.controller;
+
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.liubinrui.annotation.AuthCheck;
+import com.liubinrui.common.BaseResponse;
+import com.liubinrui.common.DeleteRequest;
+import com.liubinrui.common.ErrorCode;
+import com.liubinrui.common.ResultUtils;
+import com.liubinrui.constant.UserConstant;
+import com.liubinrui.exception.BusinessException;
+import com.liubinrui.exception.ThrowUtils;
+
+import com.liubinrui.model.dto.question.QuestionQueryRequest;
+import com.liubinrui.model.dto.questionbank.QuestionBankAddRequest;
+import com.liubinrui.model.dto.questionbank.QuestionBankEditRequest;
+import com.liubinrui.model.dto.questionbank.QuestionBankQueryRequest;
+import com.liubinrui.model.dto.questionbank.QuestionBankUpdateRequest;
+import com.liubinrui.model.entity.Question;
+import com.liubinrui.model.entity.QuestionBank;
+import com.liubinrui.model.entity.User;
+import com.liubinrui.model.vo.QuestionBankVO;
+import com.liubinrui.service.QuestionBankService;
+import com.liubinrui.service.QuestionService;
+import com.liubinrui.service.UserService;
+import javax.annotation.Resource;
+import javax.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.web.bind.annotation.*;
+import java.util.Date;
+import java.util.List;
+
+@RestController
+@RequestMapping("/QuestionBank")
+@Slf4j
+public class QuestionBankController {
+
+    @Resource
+    private QuestionBankService questionBankService;
+    @Resource
+    private QuestionService questionService;
+    @Resource
+    private UserService userService;
+
+
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    @PostMapping("/add")
+    public BaseResponse<Long> addQuestionBank(@RequestBody QuestionBankAddRequest questionBankAddRequest, HttpServletRequest request) {
+        ThrowUtils.throwIf(questionBankAddRequest == null, ErrorCode.PARAMS_ERROR);
+        // todo 在此处将实体类和 DTO 进行转换
+        QuestionBank questionBank = new QuestionBank();
+        BeanUtils.copyProperties(questionBankAddRequest, questionBank);
+        // 数据校验
+        questionBankService.validQuestionBank(questionBank, true);
+        // todo 填充默认值
+        User loginUser = userService.getLoginUser(request);
+        questionBank.setUserId(loginUser.getId());
+        questionBank.setCreateTime(new Date());
+        // 写入数据库
+        boolean result = questionBankService.save(questionBank);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        // 返回新写入的数据 id
+        long newQuestionBankId = questionBank.getId();
+        return ResultUtils.success(newQuestionBankId);
+    }
+
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    @PostMapping("/delete")
+    public BaseResponse<Boolean> deleteQuestionBank(@RequestBody DeleteRequest deleteRequest, HttpServletRequest request) {
+        if (deleteRequest == null || deleteRequest.getId() <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        User user = userService.getLoginUser(request);
+        long id = deleteRequest.getId();
+        // 判断是否存在
+        QuestionBank oldQuestionBank = questionBankService.getById(id);
+        ThrowUtils.throwIf(oldQuestionBank == null, ErrorCode.NOT_FOUND_ERROR);
+        // 仅本人或管理员可删除
+        if (!oldQuestionBank.getUserId().equals(user.getId()) && !userService.isAdmin(user)) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+        // 操作数据库
+        boolean result = questionBankService.removeById(id);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        return ResultUtils.success(true);
+    }
+
+    @PostMapping("/update")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> updateQuestionBank(@RequestBody QuestionBankUpdateRequest questionBankUpdateRequest) {
+        if (questionBankUpdateRequest == null || questionBankUpdateRequest.getId() <= 0) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        QuestionBank questionBank = new QuestionBank();
+        BeanUtils.copyProperties(questionBankUpdateRequest, questionBank);
+        // 数据校验
+        questionBankService.validQuestionBank(questionBank, false);
+        // 判断是否存在
+        long id = questionBankUpdateRequest.getId();
+        QuestionBank oldQuestionBank = questionBankService.getById(id);
+        ThrowUtils.throwIf(oldQuestionBank == null, ErrorCode.NOT_FOUND_ERROR);
+        // 操作数据库
+        boolean result = questionBankService.updateById(questionBank);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        return ResultUtils.success(true);
+    }
+
+    @GetMapping("/get/vo")
+    public BaseResponse<QuestionBankVO> getQuestionBankVOById(QuestionBankQueryRequest questionBankQueryRequest, HttpServletRequest request) {
+        ThrowUtils.throwIf(questionBankQueryRequest == null, ErrorCode.PARAMS_ERROR);
+
+        Long id = questionBankQueryRequest.getId();
+        ThrowUtils.throwIf(id <= 0 || id == null, ErrorCode.PARAMS_ERROR);
+        // 查询数据库
+        QuestionBank questionBank = questionBankService.getById(questionBankQueryRequest.getId());
+        ThrowUtils.throwIf(questionBank == null, ErrorCode.NOT_FOUND_ERROR);
+        QuestionBankVO questionBankVO = questionBankService.getQuestionBankVO(questionBank, request);
+        boolean needQueryQuestionList = questionBankQueryRequest.isNeedQueryQuestionList();
+        //是否关联查询题目列表
+        if (needQueryQuestionList) {
+            QuestionQueryRequest questionQueryRequest = new QuestionQueryRequest();
+            questionQueryRequest.setQuestionBankId(id);
+            Page<Question> questionPage = questionService.listQuestionByPage(questionQueryRequest);
+            questionBankVO.setQuestionPage(questionPage);
+        }
+        // 获取封装类
+        return ResultUtils.success(questionBankVO);
+    }
+
+    @PostMapping("/list/page")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Page<QuestionBank>> listQuestionBankByPage(@RequestBody QuestionBankQueryRequest QuestionBankQueryRequest) {
+        long current = QuestionBankQueryRequest.getCurrent();
+        long size = QuestionBankQueryRequest.getPageSize();
+        // 查询数据库
+        Page<QuestionBank> QuestionBankPage = questionBankService.page(new Page<>(current, size),
+                questionBankService.getQueryWrapper(QuestionBankQueryRequest));
+        return ResultUtils.success(QuestionBankPage);
+    }
+
+    @PostMapping("/list/page/vo")
+    public BaseResponse<Page<QuestionBankVO>> listQuestionBankVOByPage(@RequestBody QuestionBankQueryRequest QuestionBankQueryRequest,
+                                                                       HttpServletRequest request) {
+        long current = QuestionBankQueryRequest.getCurrent();
+        long size = QuestionBankQueryRequest.getPageSize();
+        // 限制爬虫
+        ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 查询数据库
+        Page<QuestionBank> QuestionBankPage = questionBankService.page(new Page<>(current, size),
+                questionBankService.getQueryWrapper(QuestionBankQueryRequest));
+        // 获取封装类
+        return ResultUtils.success(questionBankService.getQuestionBankVOPage(QuestionBankPage, request));
+    }
+
+
+    /**
+     * 分页获取当前登录用户创建的题库列表
+     *
+     * @param QuestionBankQueryRequest
+     * @param request
+     * @return
+     */
+    /*
+    @PostMapping("/my/list/page/vo")
+    public BaseResponse<Page<QuestionBankVO>> listMyQuestionBankVOByPage(@RequestBody QuestionBankQueryRequest QuestionBankQueryRequest,
+                                                                 HttpServletRequest request) {
+        ThrowUtils.throwIf(QuestionBankQueryRequest == null, ErrorCode.PARAMS_ERROR);
+        // 补充查询条件，只查询当前登录用户的数据
+        User loginUser = userService.getLoginUser(request);
+        QuestionBankQueryRequest.setUserId(loginUser.getId());
+        long current = QuestionBankQueryRequest.getCurrent();
+        long size = QuestionBankQueryRequest.getPageSize();
+        // 限制爬虫
+        ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 查询数据库
+        Page<QuestionBank> QuestionBankPage = questionBankService.page(new Page<>(current, size),
+                questionBankService.getQueryWrapper(QuestionBankQueryRequest));
+        // 获取封装类
+        return ResultUtils.success(questionBankService.getQuestionBankVOPage(QuestionBankPage, request));
+    }
+*/
+
+}
